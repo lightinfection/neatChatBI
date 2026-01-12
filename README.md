@@ -1,5 +1,6 @@
 # OptimaxChatBI - 智能数据分析助手
 
+```
 .
 ├── agent.py
 ├── data
@@ -17,3 +18,4 @@
 │   └── web_search.py
 └── uv.lock
 └── .env (.env.example)  ##本地环境变量
+```
