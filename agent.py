@@ -119,41 +119,11 @@ class ChatBIAgent:
         # 尝试使用 LangChain 0.3 的标准方式
         try:
             from langchain import hub
-            # 尝试从 hub 获取 ReAct prompt
-            try:
-                prompt = hub.pull("hwchase17/react")
-            except:
-                # 如果 hub 不可用，使用自定义 prompt
-                prompt = PromptTemplate.from_template("""你是一个智能数据分析助手，可以帮助用户查询数据库、生成可视化图表，以及回答一般性问题。
-
-你可以使用以下工具：
-{tools}
-
-使用工具时，请遵循以下格式：
-Thought: 我需要思考一下用户想要什么
-Action: 工具名称
-Action Input: 工具的输入参数
-Observation: 工具返回的结果
-
-当你得到最终答案时，使用以下格式：
-Thought: 我现在知道答案了
-Final Answer: 你的回答
-
-重要提示：
-1. 首先使用 intent_analyzer 分析用户意图
-2. 如果用户想要查询数据库：
-   - 使用 sql_generator 生成 SQL
-   - 使用 sql_executor 执行 SQL
-   - 如果用户要求可视化，使用 visualization 生成图表配置
-3. 如果用户的问题与数据库无关，使用 web_search 进行联网搜索
-4. 始终用中文回答用户
-
-开始！
-
-Question: {input}
-Thought: {agent_scratchpad}""")
+            prompt = hub.pull("hwchase17/react")
+            print("使用vanila react prompt")
         except:
             # 使用自定义 prompt
+            print("使用custom react prompt")
             prompt = PromptTemplate.from_template("""你是一个智能数据分析助手，可以帮助用户查询数据库、生成可视化图表，以及回答一般性问题。
 
 你可以使用以下工具：
@@ -186,20 +156,7 @@ Thought: {agent_scratchpad}""")
         try:
             agent = create_react_agent(self.llm, self.tools, prompt)
         except Exception as e:
-            # 如果 create_react_agent 不可用，尝试使用 initialize_agent
-            try:
-                from langchain.agents import initialize_agent, AgentType
-                agent_executor = initialize_agent(
-                    self.tools,
-                    self.llm,
-                    agent=AgentType.ZERO_SHOT_REACT_DESCRIPTION,
-                    verbose=True,
-                    handle_parsing_errors=True,
-                    max_iterations=10,
-                )
-                return agent_executor
-            except:
-                raise Exception(f"无法创建 ReAct agent: {str(e)}")
+            raise Exception(f"无法创建 ReAct agent: {str(e)}")
         
         agent_executor = AgentExecutor(
             agent=agent,
