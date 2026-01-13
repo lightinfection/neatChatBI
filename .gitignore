@@ -38,6 +38,7 @@ wheels/
 *.db
 *.sqlite
 *.sqlite3
+*.DS_Store
 data/
 
 # 日志
