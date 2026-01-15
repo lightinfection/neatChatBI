@@ -1,25 +1,34 @@
-"""联网搜索工具 - 使用 Tavily 或其他搜索引擎进行联网查询"""
+"""联网搜索工具 - 使用 DuckDuckGo 进行联网查询"""
 
 from langchain_core.tools import tool
-from langchain_community.tools.tavily_search import TavilySearchResults
+from langchain_community.tools.ddg_search.tool import DuckDuckGoSearchResults
 import os
+import socket
 from dotenv import load_dotenv
 from typing import Optional
 
 load_dotenv()
 
+def _check_network_connectivity() -> bool:
+    """
+    检查是否能连接到 DuckDuckGo 搜索引擎
+    
+    Returns:
+        bool: 网络是否可用
+    """
+    try:
+        # 尝试连接到 DuckDuckGo 的 DNS 服务器
+        socket.setdefaulttimeout(5)
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("duckduckgo.com", 443))
+        return True
+    except Exception:
+        return False
 
 def _get_search_tool():
     """获取搜索工具实例"""
-    tavily_api_key = os.getenv("TAVILY_API_KEY")
-    if tavily_api_key:
-        return TavilySearchResults(
-            max_results=5,
-            api_key=tavily_api_key,
-        )
-    else:
-        # 如果没有配置 Tavily，返回一个简单的工具
-        return None
+    return DuckDuckGoSearchResults(
+        max_results=5,
+    )
 
 
 @tool
@@ -38,14 +47,6 @@ def web_search(query: str) -> dict:
     """
     search_tool = _get_search_tool()
     
-    if search_tool is None:
-        # 如果没有配置搜索工具，返回提示信息
-        return {
-            "success": False,
-            "results": [],
-            "error": "未配置 TAVILY_API_KEY，无法进行联网搜索。请在 .env 文件中配置。",
-        }
-    
     try:
         results = search_tool.invoke(query)
         
@@ -59,6 +60,13 @@ def web_search(query: str) -> dict:
                         "url": result.get("url", ""),
                         "content": result.get("content", ""),
                     })
+        elif isinstance(results, str):
+            # DuckDuckGo 有时会返回字符串格式的结果
+            return {
+                "success": True,
+                "results": [{"title": "搜索结果", "url": "", "content": results}],
+                "error": None,
+            }
         
         return {
             "success": True,
