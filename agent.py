@@ -85,12 +85,33 @@ class MemoryManager:
 
     def _load_memory(self):
         """加载已有记忆"""
+        # 优先检查新格式的 JSON 文件
+        json_file = self.memory_file.replace(".pkl", ".json")
+
+        if os.path.exists(json_file):
+            try:
+                with open(json_file, "r", encoding="utf-8") as f:
+                    history_data = json.load(f)
+
+                # 将历史数据加载到 memory 中
+                for item in history_data:
+                    if item.get("type") == "human":
+                        self.memory.chat_memory.add_user_message(item.get("content", ""))
+                    elif item.get("type") == "ai":
+                        self.memory.chat_memory.add_ai_message(item.get("content", ""))
+
+                logger.info(f"成功加载历史对话记忆 (JSON格式): {json_file}")
+                return
+            except Exception as e:
+                logger.warning(f"加载 JSON 记忆文件失败: {str(e)}")
+
+        # 检查旧格式的 pkl 文件
         if os.path.exists(self.memory_file):
             try:
                 self.memory.load_memory_variables({})
-                logger.info("成功加载历史对话记忆")
+                logger.info("成功加载历史对话记忆 (pkl格式)")
             except Exception as e:
-                logger.warning(f"加载记忆文件失败: {str(e)}")
+                logger.warning(f"加载 pkl 记忆文件失败: {str(e)}")
         else:
             logger.info("未找到历史记忆文件，将创建新的记忆")
 
@@ -119,7 +140,6 @@ class MemoryManager:
         # 持久化记忆
         self._persist_memory()
 
-        logger.info(f"已保存对话到记忆: {user_input[:50]}...")
 
     def _save_metadata(self, user_input: str, metadata: Dict):
         """保存对话元数据（SQL、图表配置等）"""
@@ -192,8 +212,8 @@ class MemoryManager:
                 elif isinstance(msg, AIMessage):
                     # 截断过长的 AI 响应
                     content = msg.content
-                    if len(content) > 300:
-                        content = content[:300] + "..."
+                    # if len(content) > 300:
+                    #     content = content[:300] + "..."
                     context_parts.append(f"助手: {content}")
 
             return "\n".join(context_parts) if context_parts else "无历史对话记录。"
@@ -235,11 +255,15 @@ class MemoryManager:
         """清空所有记忆"""
         self.memory.clear()
 
-        # 删除记忆文件
+        # 删除记忆文件（新旧格式）
+        json_file = self.memory_file.replace(".pkl", ".json")
         history_file = self.memory_file.replace(".pkl", "_history.json")
         metadata_file = self.memory_file.replace(".pkl", "_metadata.jsonl")
 
-        for f in [self.memory_file, history_file, metadata_file]:
+        # 需要清理的文件列表
+        files_to_delete = [self.memory_file, json_file, history_file, metadata_file]
+
+        for f in files_to_delete:
             if os.path.exists(f):
                 os.remove(f)
 
@@ -252,9 +276,10 @@ from tools import (
     execute_sql,
     generate_echarts_config,
     web_search,
-    rag_retrieve
+    rag_retrieve,
     get_current_time,
 )
+from tools.intent_analyzer import set_web_search_enabled
 
 load_dotenv()
 
@@ -277,22 +302,27 @@ class ChatBIAgent:
         logger.info(f"数据库路径: {database_path}")
         logger.info(f"启用联网搜索: {useWebSearch}")
         logger.info(f"记忆文件: {memory_file}")
-
+        
         try:
             self.database_path = database_path or os.getenv("DATABASE_PATH", "./data/example.db")
             logger.info(f"最终数据库路径: {self.database_path}")
-
+            
             logger.info("正在初始化 LLM...")
             self.llm = self._get_llm()
             logger.info("LLM 初始化成功")
-
+            
+            # 设置联网搜索状态到 intent_analyzer
+            self.web_search_available = useWebSearch and self._check_network_connectivity()
+            set_web_search_enabled(self.web_search_available)
+            logger.info(f"联网搜索可用性: {self.web_search_available}")
+            
             # 初始化记忆管理器
             logger.info("正在初始化记忆管理器...")
             self.memory_manager = MemoryManager(self.llm, memory_file)
             logger.info("记忆管理器初始化成功")
 
             logger.info("正在创建工具列表...")
-            self.tools = self._create_tools(useWebSearch)
+            self.tools = self._create_tools()
             logger.info(f"工具列表创建成功，共 {len(self.tools)} 个工具")
 
             logger.info("正在创建 Agent...")
@@ -333,11 +363,7 @@ class ChatBIAgent:
         else:
             raise ValueError("请配置 OPENAI_API_KEY")
     
-    def _get_relevant_history_for_intent(self, user_query: str) -> str:
-        """获取用于意图分析的相关历史"""
-        return self.memory_manager.get_relevant_context(user_query, k=3)
-
-    def _create_tools(self, useWebSerach):
+    def _create_tools(self):
         """创建工具列表"""
         logger.info("开始创建工具列表")
 
@@ -346,14 +372,7 @@ class ChatBIAgent:
             logger.info(f"[ACTION] 执行 intent_analyzer")
             logger.debug(f"[ACTION INPUT] query: {query}")
 
-            # 获取相关历史上下文
-            relevant_history = self._get_relevant_history_for_intent(query)
-
-            # 将历史上下文传递给意图分析
-            result = analyze_intent.invoke({
-                "user_query": query,
-                "conversation_history": relevant_history
-            })
+            result = analyze_intent.invoke({"user_query": query})
 
             try:
                 result_dict = json.loads(result) if isinstance(result, str) else result
@@ -370,14 +389,9 @@ class ChatBIAgent:
             logger.info(f"[ACTION] 执行 sql_generator")
             logger.debug(f"[ACTION INPUT] query: {query}")
 
-            # 获取历史查询作为参考
-            relevant_history = self.memory_manager.get_relevant_context(query, k=3)
-
             result = generate_sql.invoke({
                 "user_query": query,
-                "database_path": self.database_path,
-                "conversation_history": relevant_history
-            })
+                "database_path": self.database_path})
 
             try:
                 result_dict = json.loads(result) if isinstance(result, str) else result
@@ -446,6 +460,24 @@ class ChatBIAgent:
 
             return json.dumps(result, ensure_ascii=False, indent=2)
 
+        def get_time_wrapper(_: str = "") -> str:
+            """获取当前时间工具包装器"""
+            logger.info(f"[ACTION] 执行 get_current_time")
+
+            result = get_current_time.invoke({})
+
+            try:
+                result_dict = json.loads(result) if isinstance(result, str) else result
+                success = result_dict.get("success", False)
+                formatted_time = result_dict.get("formatted", "")
+                logger.info(f"[ACTION RESULT] get_current_time")
+                logger.info(f"  - 获取成功: {success}")
+                logger.info(f"  - 当前时间: {formatted_time}")
+            except Exception:
+                logger.info(f"[ACTION RESULT] get_current_time: {result}")
+
+            return json.dumps(result, ensure_ascii=False, indent=2)
+        
         def rag_retrieve_wrapper(query: str) -> str:
             """RAG 检索工具包装器"""
             result = rag_retrieve.invoke({
@@ -483,18 +515,12 @@ class ChatBIAgent:
             Tool(
                 name="get_current_time",
                 func=get_time_wrapper,
-                description="获取当前时间。输入：时区字符串（可选），默认为 Asia/Shanghai。支持 UTC、America/New_York、Europe/London 等时区。",
+                description="获取当前本地时间。无需输入参数，直接调用即可返回当前日期和时间。",
             ),
         ]
 
         logger.debug(f"基础工具列表创建完成，共 {len(tools)} 个工具")
-
-        if not useWebSerach:
-            logger.info("未启用联网搜索，跳过 web_search 工具添加")
-            return tools
-        
-        if not self._check_network_connectivity():
-            logger.warning("无法连接到 DuckDuckGo 搜索引擎，将不添加 web_search 工具")
+        if not self.web_search_available:
             return tools
 
         tools.append(
@@ -511,21 +537,23 @@ class ChatBIAgent:
         """创建 ReAct Agent"""
         logger.info("开始创建 ReAct Agent")
 
-        try:
-            from langchain import hub
-            prompt = hub.pull("hwchase17/react")
-            logger.info("使用 LangChain Hub 的 vanilla react prompt")
-        except Exception as e:
-            logger.warning(f"无法从 Hub 获取 prompt，使用自定义 prompt: {str(e)}")
-            prompt = PromptTemplate.from_template("""你是一个智能数据分析助手，可以帮助用户查询数据库、生成可视化图表，以及回答一般性问题。
+        # try:
+        #     from langchain import hub
+        #     prompt = hub.pull("hwchase17/react")
+        #     logger.info("使用 LangChain Hub 的 vanilla react prompt")
+        # except Exception as e:
+        # logger.warning(f"无法从 Hub 获取 prompt，使用自定义 prompt: {str(e)}")
+        prompt = PromptTemplate.from_template("""你是一个智能数据分析助手，可以帮助用户查询数据库、生成可视化图表，以及回答一般性问题。
 
 你可以使用以下工具：
 {tools}
 
+工具名称列表：{tool_names}
+
 使用工具时，请遵循以下格式：
 Thought: 我需要思考一下用户想要什么
 Action: 工具名称
-Action Input: 工具的输入参数
+Action Input: 工具的输入参数（必须包含完整的历史对话上下文）
 Observation: 工具返回的结果
 
 当你得到最终答案时，使用以下格式：
@@ -534,20 +562,21 @@ Final Answer: 你的回答
 
 重要提示：
 1. 首先使用 intent_analyzer 分析用户意图
-2. 如果用户需要查询信息，优先使用 rag_retrieve 工具，调用 rag_retrieve 后，要基于返回的 documents 内容生成回答，尽量少添加任何未在文档中出现的信息
-3. 如果用户想要查询数据库：
+2. **调用工具时，Action Input 必须包含完整的输入内容（包含历史对话），而不是仅仅传递当前问题**
+3. 如果用户需要查询信息，优先使用 rag_retrieve 工具，调用 rag_retrieve 后，要基于返回的 documents 内容生成回答，尽量少添加任何未在文档中出现的信息
+4. 如果用户想要查询数据库：
    - 使用 sql_generator 生成 SQL
    - 使用 sql_executor 执行 SQL
    - 如果用户要求可视化，使用 visualization 生成图表配置
-4. 如果用户的问题与数据库和知识库无关，使用 web_search 进行联网搜索
-5. 考虑之前的对话历史来更好地理解当前问题
-6. 始终用中文回答用户
+5. 如果用户的问题与数据库和知识库无关，先判断是否可以连接网络，如果可以，使用 web_search 进行联网搜索，如果不能，使用 general_chat 回答用户
+6. 考虑之前的对话历史来更好地理解当前问题
+7. 始终用中文回答用户
 
 开始！
 
 Question: {input}
 Thought: {agent_scratchpad}""")
-            logger.info("使用自定义 react prompt")
+        logger.info("使用自定义 react prompt")
 
         try:
             agent = create_react_agent(self.llm, self.tools, prompt)
@@ -595,17 +624,14 @@ Thought: {agent_scratchpad}""")
             logger.info(f"最终输出: {output[:200]}..." if len(output) > 200 else f"最终输出: {output}")
 
             # 保存对话到记忆
-            logger.info("正在保存对话到记忆...")
             self.memory_manager.save_context(user_query, output)
-            logger.info("对话已保存到记忆")
-
-            logger.info("=" * 60)
-
+            print("=" * 60)
             return output
+        
         except Exception as e:
             logger.error(f"处理请求时出错: {str(e)}")
             logger.exception("详细错误信息:")
-            logger.info("=" * 60)
+            print("=" * 60)
             return f"处理请求时出错: {str(e)}"
 
     def get_memory_info(self) -> Dict:

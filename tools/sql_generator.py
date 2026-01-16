@@ -5,20 +5,21 @@ from langchain_openai import ChatOpenAI
 import os
 from dotenv import load_dotenv
 import sqlite3
-from datetime import datetime, timedelta
+# from datetime import datetime, timedelta
 
 load_dotenv()
 
-def get_current_date() -> datetime:
-    now = datetime.now()
-    return({
-        "date": now.strftime("%Y-%m-%d"),
-        "time": now.strftime("%H:%M:%S"),
-        "timestamp": int(now.timestamp()),
-        "year": now.year,
-        "month": now.month,
-        "day": now.day,
-    })
+# 生成结果检查，有时候llm无法将时间范围有效转换为对应sql
+# def get_current_date() -> datetime:
+#     now = datetime.now()
+#     return({
+#         "date": now.strftime("%Y-%m-%d"),
+#         "time": now.strftime("%H:%M:%S"),
+#         "timestamp": int(now.timestamp()),
+#         "year": now.year,
+#         "month": now.month,
+#         "day": now.day,
+#     })
     
 
 def _get_llm():
@@ -107,13 +108,16 @@ SQL 查询："""
 
         response = llm.invoke(prompt)
         sql = response.content.strip()
-        
+
         # 清理 SQL（移除可能的 markdown 代码块）
         if "```sql" in sql:
             sql = sql.split("```sql")[1].split("```")[0].strip()
         elif "```" in sql:
             sql = sql.split("```")[1].split("```")[0].strip()
-        
+
+        # 将换行符转换为空格，确保 SQL 为单行格式
+        sql = sql.replace("\n", " ").strip()
+
         # 验证 SQL 基本格式
         if not sql.upper().startswith("SELECT"):
             return {
