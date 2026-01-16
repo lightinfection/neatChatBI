@@ -8,6 +8,7 @@ from .web_search import web_search, web_search_tool
 from .rag_tools import rag_retrieve, rag_retrieve_tool, rag_add_documents, rag_add_documents_tool
 from .pdf_loader import load_pdf_documents, load_all_pdfs_in_directory
 from .rag_tools import rag_add_pdf_documents, rag_add_pdf_documents_tool
+from .get_time import get_current_time, get_time_tool
 
 __all__ = [
     "analyze_intent",
@@ -28,4 +29,6 @@ __all__ = [
     #"load_all_pdfs_in_directory",
     "rag_add_pdf_documents",
     "rag_add_pdf_documents_tool"
+    "get_current_time",
+    "get_time_tool",
 ]

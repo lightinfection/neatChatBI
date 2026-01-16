@@ -3,26 +3,10 @@
 from langchain_core.tools import tool
 from langchain_community.tools.ddg_search.tool import DuckDuckGoSearchResults
 import os
-import socket
 from dotenv import load_dotenv
 from typing import Optional
 
 load_dotenv()
-
-def _check_network_connectivity() -> bool:
-    """
-    检查是否能连接到 DuckDuckGo 搜索引擎
-    
-    Returns:
-        bool: 网络是否可用
-    """
-    try:
-        # 尝试连接到 DuckDuckGo 的 DNS 服务器
-        socket.setdefaulttimeout(5)
-        socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("duckduckgo.com", 443))
-        return True
-    except Exception:
-        return False
 
 def _get_search_tool():
     """获取搜索工具实例"""

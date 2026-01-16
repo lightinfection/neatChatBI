@@ -12,6 +12,7 @@ import os
 from dotenv import load_dotenv
 import json
 import logging
+import socket
 from datetime import datetime
 from typing import Optional, List, Dict
 
@@ -252,6 +253,7 @@ from tools import (
     generate_echarts_config,
     web_search,
     rag_retrieve
+    get_current_time,
 )
 
 load_dotenv()
@@ -303,6 +305,21 @@ class ChatBIAgent:
             logger.error(f"ChatBIAgent 初始化失败: {str(e)}")
             logger.exception("详细错误信息:")
             raise
+
+    def _check_network_connectivity(self) -> bool:
+        """
+        检查是否能连接到 DuckDuckGo 搜索引擎
+        
+        Returns:
+            bool: 网络是否可用
+        """
+        try:
+            # 尝试连接到 DuckDuckGo 的 DNS 服务器
+            socket.setdefaulttimeout(5)
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("duckduckgo.com", 443))
+            return True
+        except Exception:
+            return False
 
     def _get_llm(self):
         """获取 LLM 实例"""
@@ -462,7 +479,12 @@ class ChatBIAgent:
                 name="visualization",
                 func=visualization_wrapper,
                 description="根据数据生成 ECharts 配置 JSON。输入：JSON 字符串，包含 data（数据列表）、columns（列名列表）、chart_type（图表类型，可选）、x_column（X轴列名，可选）、y_columns（Y轴列名列表，可选）、title（图表标题，可选）。",
-            )
+            ),
+            Tool(
+                name="get_current_time",
+                func=get_time_wrapper,
+                description="获取当前时间。输入：时区字符串（可选），默认为 Asia/Shanghai。支持 UTC、America/New_York、Europe/London 等时区。",
+            ),
         ]
 
         logger.debug(f"基础工具列表创建完成，共 {len(tools)} 个工具")
@@ -470,8 +492,8 @@ class ChatBIAgent:
         if not useWebSerach:
             logger.info("未启用联网搜索，跳过 web_search 工具添加")
             return tools
-
-        if not web_search._check_network_connectivity():
+        
+        if not self._check_network_connectivity():
             logger.warning("无法连接到 DuckDuckGo 搜索引擎，将不添加 web_search 工具")
             return tools
 
@@ -557,17 +579,16 @@ Thought: {agent_scratchpad}""")
         """
         logger.info("=" * 60)
         logger.info(f"开始处理用户查询")
-        logger.info(f"用户查询: {user_query}")
-
+        
         try:
-            # 获取相关历史上下文用于日志
+            # 组合历史对话和当前问题作为输入
             relevant_history = self.memory_manager.get_relevant_context(user_query, k=3)
-            if relevant_history and relevant_history != "无历史对话记录。":
-                logger.info(f"相关历史上下文:\n{relevant_history}")
-
+            combined_input = f"基于历史对话：\n{relevant_history}\n\n请回答当前问题：{user_query}"
+            logger.info(f"组合后的输入: \n{combined_input}...")
+            
             logger.info("正在调用 Agent 执行查询...")
-            result = self.agent.invoke({"input": user_query})
-
+            result = self.agent.invoke({"input": combined_input})
+            
             output = result.get("output", "抱歉，我无法处理您的请求。")
 
             logger.info(f"Agent 执行完成")

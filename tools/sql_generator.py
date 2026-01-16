@@ -5,9 +5,21 @@ from langchain_openai import ChatOpenAI
 import os
 from dotenv import load_dotenv
 import sqlite3
+from datetime import datetime, timedelta
 
 load_dotenv()
 
+def get_current_date() -> datetime:
+    now = datetime.now()
+    return({
+        "date": now.strftime("%Y-%m-%d"),
+        "time": now.strftime("%H:%M:%S"),
+        "timestamp": int(now.timestamp()),
+        "year": now.year,
+        "month": now.month,
+        "day": now.day,
+    })
+    
 
 def _get_llm():
     """获取 LLM 实例"""
