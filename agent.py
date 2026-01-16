@@ -14,6 +14,7 @@ from tools import (
     execute_sql,
     generate_echarts_config,
     web_search,
+    rag_retrieve
 )
 
 load_dotenv()
@@ -83,7 +84,15 @@ class ChatBIAgent:
             """联网搜索工具包装器"""
             result = web_search.invoke({"query": query})
             return json.dumps(result, ensure_ascii=False, indent=2)
-        
+
+        def rag_retrieve_wrapper(query: str) -> str:
+            """RAG 检索工具包装器"""
+            result = rag_retrieve.invoke({
+                "query": query,
+                "top_k": 10  # 默认返回5个相似文档
+            })
+            return json.dumps(result, ensure_ascii=False, indent=2)
+
         tools = [
             Tool(
                 name="intent_analyzer",
@@ -109,6 +118,11 @@ class ChatBIAgent:
                 name="web_search",
                 func=web_search_wrapper,
                 description="使用联网搜索工具查询信息。当用户的问题与数据库无关时使用此工具。输入：搜索查询字符串。",
+            ),
+            Tool(
+                name="rag_retrieve",
+                func=rag_retrieve_wrapper,
+                description="当用户的问题需要参考知识库文档时使用此工具（比如产品文档、业务规则、历史问答等）。输入：用户的自然语言查询。",
             ),
         ]
         
@@ -141,12 +155,14 @@ Final Answer: 你的回答
 
 重要提示：
 1. 首先使用 intent_analyzer 分析用户意图
-2. 如果用户想要查询数据库：
+2. 如果用户需要查询信息，优先使用 rag_retrieve 工具，调用 rag_retrieve 后，要基于返回的 documents 内容生成回答，尽量少添加任何未在文档中出现的信息
+3. 如果用户想要查询数据库：
    - 使用 sql_generator 生成 SQL
    - 使用 sql_executor 执行 SQL
    - 如果用户要求可视化，使用 visualization 生成图表配置
-3. 如果用户的问题与数据库无关，使用 web_search 进行联网搜索
-4. 始终用中文回答用户
+   - 如果尝试多次错误或者无结果后自动转为使用 rag_retrieve 工具
+4. 如果用户的问题与数据库无关且文档和向量数据库内里查不到信息，最后使用 web_search 进行联网搜索
+5. 始终用中文回答用户
 
 开始！
 
