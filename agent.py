@@ -97,7 +97,12 @@ class ChatBIAgent:
             Tool(
                 name="intent_analyzer",
                 func=intent_analyzer_wrapper,
-                description="分析用户输入的自然语言意图，判断需要执行哪些操作（数据库查询、数据可视化、联网搜索等）。输入：用户的自然语言查询。",
+                description="分析用户输入的自然语言意图，判断需要执行哪些操作（RAG知识库查询、数据库查询、数据可视化、联网搜索等）。输入：用户的自然语言查询。",
+            ),
+            Tool(
+                name="rag_retrieve",
+                func=rag_retrieve_wrapper,
+                description="当用户的问题需要参考知识库文档时使用此工具（比如产品文档、业务规则、历史问答等）。输入：用户的自然语言查询。",
             ),
             Tool(
                 name="sql_generator",
@@ -118,11 +123,6 @@ class ChatBIAgent:
                 name="web_search",
                 func=web_search_wrapper,
                 description="使用联网搜索工具查询信息。当用户的问题与数据库无关时使用此工具。输入：搜索查询字符串。",
-            ),
-            Tool(
-                name="rag_retrieve",
-                func=rag_retrieve_wrapper,
-                description="当用户的问题需要参考知识库文档时使用此工具（比如产品文档、业务规则、历史问答等）。输入：用户的自然语言查询。",
             ),
         ]
         
