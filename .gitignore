@@ -42,7 +42,7 @@ wheels/
 data/
 
 # 日志
-*.log
+*logs
 
 # 可视化输出
 outputs/

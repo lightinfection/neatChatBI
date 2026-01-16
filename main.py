@@ -83,7 +83,8 @@ def main():
     # 初始化智能体
     try:
         print("🚀 正在初始化智能体...")
-        agent = ChatBIAgent(database_path=db_path)
+        # 用户指定是否使用网页搜索工具，默认关闭
+        agent = ChatBIAgent(database_path=db_path, useWebSearch=False)
         print("✅ 智能体初始化成功！\n")
     except Exception as e:
         print(f"❌ 初始化智能体失败: {str(e)}")

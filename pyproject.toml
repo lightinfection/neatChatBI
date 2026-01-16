@@ -23,4 +23,5 @@ dependencies = [
     "tenacity>=8.2.0",
     "pypdf>=6.6.0",
     "langchain-chroma>=0.2.6",
+    "ddgs>=3.2.0",
 ]
