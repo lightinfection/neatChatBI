@@ -4,9 +4,7 @@ from langchain.agents import AgentExecutor, create_react_agent
 from langchain_core.prompts import PromptTemplate
 from langchain_openai import ChatOpenAI
 from langchain_core.tools import Tool
-from langchain.memory import ConversationBufferMemory, ReadOnlySharedMemory
-from langchain.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain.chains import ConversationChain
+from langchain.memory import ConversationBufferMemory
 from langchain_core.messages import HumanMessage, AIMessage
 import os
 from dotenv import load_dotenv
@@ -14,7 +12,7 @@ import json
 import logging
 import socket
 from datetime import datetime
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Union, Callable, Any
 
 # 配置日志
 def setup_logger(log_file: str = "logs/agent.log") -> logging.Logger:
@@ -47,228 +45,6 @@ def setup_logger(log_file: str = "logs/agent.log") -> logging.Logger:
 
 
 logger = setup_logger()
-
-
-class MemoryManager:
-    """记忆管理器 - 管理对话历史和长期记忆"""
-
-    def __init__(self, llm, memory_file: str = "data/conversation_memory.pkl"):
-        """
-        初始化记忆管理器
-
-        Args:
-            llm: 语言模型实例
-            memory_file: 记忆存储文件路径
-        """
-        self.llm = llm
-        self.memory_file = memory_file
-        self.memory_dir = os.path.dirname(memory_file)
-
-        # 确保记忆存储目录存在
-        if self.memory_dir and not os.path.exists(self.memory_dir):
-            os.makedirs(self.memory_dir)
-
-        # 创建对话记忆
-        self.memory = ConversationBufferMemory(
-            memory_key="conversation_history",
-            return_messages=True,
-            output_key="response"
-        )
-
-        # 创建只读共享记忆（用于 Agent）
-        self.readonly_memory = ReadOnlySharedMemory(memory=self.memory)
-
-        # 加载已有记忆
-        self._load_memory()
-
-        logger.info(f"记忆管理器初始化完成，记忆文件: {memory_file}")
-
-    def _load_memory(self):
-        """加载已有记忆"""
-        # 优先检查新格式的 JSON 文件
-        json_file = self.memory_file.replace(".pkl", ".json")
-
-        if os.path.exists(json_file):
-            try:
-                with open(json_file, "r", encoding="utf-8") as f:
-                    history_data = json.load(f)
-
-                # 将历史数据加载到 memory 中
-                for item in history_data:
-                    if item.get("type") == "human":
-                        self.memory.chat_memory.add_user_message(item.get("content", ""))
-                    elif item.get("type") == "ai":
-                        self.memory.chat_memory.add_ai_message(item.get("content", ""))
-
-                logger.info(f"成功加载历史对话记忆 (JSON格式): {json_file}")
-                return
-            except Exception as e:
-                logger.warning(f"加载 JSON 记忆文件失败: {str(e)}")
-
-        # 检查旧格式的 pkl 文件
-        if os.path.exists(self.memory_file):
-            try:
-                self.memory.load_memory_variables({})
-                logger.info("成功加载历史对话记忆 (pkl格式)")
-            except Exception as e:
-                logger.warning(f"加载 pkl 记忆文件失败: {str(e)}")
-        else:
-            logger.info("未找到历史记忆文件，将创建新的记忆")
-
-    def save_context(self, user_input: str, response: str, metadata: Dict = None):
-        """
-        保存对话上下文到记忆
-
-        Args:
-            user_input: 用户输入
-            response: AI 响应
-            metadata: 附加元数据（如执行的 SQL、搜索结果等）
-        """
-        # 构建要保存的记忆内容
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        # 保存用户输入和 AI 响应
-        self.memory.save_context(
-            {"input": user_input},
-            {"response": response}
-        )
-
-        # 如果有元数据，也保存到单独的文件中
-        if metadata:
-            self._save_metadata(user_input, metadata)
-
-        # 持久化记忆
-        self._persist_memory()
-
-
-    def _save_metadata(self, user_input: str, metadata: Dict):
-        """保存对话元数据（SQL、图表配置等）"""
-        metadata_file = self.memory_file.replace(".pkl", "_metadata.jsonl")
-
-        entry = {
-            "timestamp": datetime.now().isoformat(),
-            "user_input": user_input,
-            "metadata": metadata
-        }
-
-        try:
-            with open(metadata_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        except Exception as e:
-            logger.warning(f"保存元数据失败: {str(e)}")
-
-    def _persist_memory(self):
-        """持久化记忆到磁盘"""
-        try:
-            # 保存对话历史
-            chat_history = self.memory.chat_memory.messages
-            history_data = []
-
-            for msg in chat_history:
-                if isinstance(msg, HumanMessage):
-                    history_data.append({
-                        "type": "human",
-                        "content": msg.content
-                    })
-                elif isinstance(msg, AIMessage):
-                    history_data.append({
-                        "type": "ai",
-                        "content": msg.content
-                    })
-
-            history_file = self.memory_file.replace(".pkl", "_history.json")
-            with open(history_file, "w", encoding="utf-8") as f:
-                json.dump(history_data, f, ensure_ascii=False, indent=2)
-
-            logger.debug("记忆已持久化到磁盘")
-        except Exception as e:
-            logger.warning(f"持久化记忆失败: {str(e)}")
-
-    def get_relevant_context(self, current_query: str, k: int = 5) -> str:
-        """
-        获取与当前查询相关的历史上下文
-
-        Args:
-            current_query: 当前查询
-            k: 返回的相关记忆数量
-
-        Returns:
-            str: 格式化的相关历史上下文
-        """
-        try:
-            # 获取所有历史记录
-            history = self.memory.chat_memory.messages
-
-            if not history:
-                return "无历史对话记录。"
-
-            # 简单策略：返回最近的 k 条消息
-            recent_messages = history[-k:] if len(history) > k else history
-
-            context_parts = []
-            for msg in recent_messages:
-                if isinstance(msg, HumanMessage):
-                    context_parts.append(f"用户: {msg.content}")
-                elif isinstance(msg, AIMessage):
-                    # 截断过长的 AI 响应
-                    content = msg.content
-                    # if len(content) > 300:
-                    #     content = content[:300] + "..."
-                    context_parts.append(f"助手: {content}")
-
-            return "\n".join(context_parts) if context_parts else "无历史对话记录。"
-
-        except Exception as e:
-            logger.warning(f"获取相关上下文失败: {str(e)}")
-            return "无法获取历史上下文。"
-
-    def get_conversation_summary(self) -> str:
-        """获取对话摘要"""
-        try:
-            # 使用 LLM 生成对话摘要
-            summary_prompt = ChatPromptTemplate.from_messages([
-                ("system", "请总结以下对话历史的主要内容和关键信息，简要描述用户的主要需求和助手提供的帮助："),
-                MessagesPlaceholder(variable_name="history")
-            ])
-
-            history = self.memory.chat_memory.messages[-20:]  # 使用最近20条消息
-
-            if not history:
-                return "暂无对话历史"
-
-            # 创建简单的对话链来生成摘要
-            summary_chain = ConversationChain(
-                llm=self.llm,
-                memory=self.readonly_memory,
-                prompt=summary_prompt,
-                verbose=False
-            )
-
-            response = summary_chain.invoke({"history": history})
-            return response.get("response", "无法生成摘要")
-
-        except Exception as e:
-            logger.warning(f"生成对话摘要失败: {str(e)}")
-            return "无法生成对话摘要"
-
-    def clear_memory(self):
-        """清空所有记忆"""
-        self.memory.clear()
-
-        # 删除记忆文件（新旧格式）
-        json_file = self.memory_file.replace(".pkl", ".json")
-        history_file = self.memory_file.replace(".pkl", "_history.json")
-        metadata_file = self.memory_file.replace(".pkl", "_metadata.jsonl")
-
-        # 需要清理的文件列表
-        files_to_delete = [self.memory_file, json_file, history_file, metadata_file]
-
-        for f in files_to_delete:
-            if os.path.exists(f):
-                os.remove(f)
-
-        logger.info("已清空所有对话记忆")
-
 
 from tools import (
     analyze_intent,
@@ -318,7 +94,10 @@ class ChatBIAgent:
             
             # 初始化记忆管理器
             logger.info("正在初始化记忆管理器...")
-            self.memory_manager = MemoryManager(self.llm, memory_file)
+            self.memory = ConversationBufferMemory(
+                memory_key="history",
+                return_messages=True
+            )
             logger.info("记忆管理器初始化成功")
 
             logger.info("正在创建工具列表...")
@@ -362,7 +141,40 @@ class ChatBIAgent:
             )
         else:
             raise ValueError("请配置 OPENAI_API_KEY")
-    
+
+    def _get_ai_message_context(self) -> str:
+        """
+        从 memory 中提取 AIMessage 的 contents 作为上下文信息
+
+        Returns:
+            str: 拼接的 AI 历史回复内容，用于传递给 sql_generator
+        """
+        try:
+            messages = self.memory.chat_memory.messages
+
+            # 提取所有 AIMessage 的 contents
+            ai_contents = []
+            for msg in messages:
+                if isinstance(msg, AIMessage):
+                    content = msg.content
+                    # 过滤掉工具调用相关的日志内容
+                    if content and not content.startswith("[ACTION]"):
+                        ai_contents.append(content)
+
+            if not ai_contents:
+                return None
+
+            # 拼接最近的几条 AI 消息（最多3条，避免过长）
+            recent_contents = ai_contents[-3:] if len(ai_contents) > 3 else ai_contents
+            context = "\n---\n".join(recent_contents)
+
+            logger.debug(f"提取到 {len(ai_contents)} 条 AI 消息上下文，传递给 sql_generator")
+            return context
+
+        except Exception as e:
+            logger.warning(f"提取 AI 消息上下文失败: {str(e)}")
+            return None
+
     def _create_tools(self):
         """创建工具列表"""
         logger.info("开始创建工具列表")
@@ -378,7 +190,6 @@ class ChatBIAgent:
                 result_dict = json.loads(result) if isinstance(result, str) else result
                 logger.info(f"[ACTION RESULT] intent_analyzer")
                 logger.info(f"  - 意图类型: {result_dict.get('intent_type', 'unknown')}")
-                logger.info(f"  - 意图内容: {result_dict.get('intent_content', 'unknown')}")
             except Exception:
                 logger.info(f"[ACTION RESULT] intent_analyzer: {result}")
 
@@ -389,9 +200,20 @@ class ChatBIAgent:
             logger.info(f"[ACTION] 执行 sql_generator")
             logger.debug(f"[ACTION INPUT] query: {query}")
 
-            result = generate_sql.invoke({
+            # 从 memory 中提取 AIMessage 的 contents 作为上下文
+            context = self._get_ai_message_context()
+            print("context:", context)
+            # 构建调用参数
+            invoke_params = {
                 "user_query": query,
-                "database_path": self.database_path})
+                "database_path": self.database_path,
+            }
+
+            # 只有当 context 不为 None 时才传入
+            if context:
+                invoke_params["context"] = context
+
+            result = generate_sql.invoke(invoke_params)
 
             try:
                 result_dict = json.loads(result) if isinstance(result, str) else result
@@ -575,6 +397,7 @@ Final Answer: 你的回答
 开始！
 
 Question: {input}
+History: {history}
 Thought: {agent_scratchpad}""")
         logger.info("使用自定义 react prompt")
 
@@ -588,9 +411,10 @@ Thought: {agent_scratchpad}""")
         agent_executor = AgentExecutor(
             agent=agent,
             tools=self.tools,
+            memory=self.memory,
             verbose=True,
             handle_parsing_errors=True,
-            max_iterations=10,
+            max_iterations=10
         )
         
         logger.info("AgentExecutor 创建成功")
@@ -607,24 +431,21 @@ Thought: {agent_scratchpad}""")
             智能体的回答
         """
         logger.info("=" * 60)
-        logger.info(f"开始处理用户查询")
+        logger.info(f"开始处理用户查询:{user_query}")
         
-        try:
-            # 组合历史对话和当前问题作为输入
-            relevant_history = self.memory_manager.get_relevant_context(user_query, k=3)
-            combined_input = f"基于历史对话：\n{relevant_history}\n\n请回答当前问题：{user_query}"
-            logger.info(f"组合后的输入: \n{combined_input}...")
-            
-            logger.info("正在调用 Agent 执行查询...")
-            result = self.agent.invoke({"input": combined_input})
-            
+        try: 
+            result = self.agent.invoke({"input": user_query})
             output = result.get("output", "抱歉，我无法处理您的请求。")
 
             logger.info(f"Agent 执行完成")
             logger.info(f"最终输出: {output[:200]}..." if len(output) > 200 else f"最终输出: {output}")
 
             # 保存对话到记忆
-            self.memory_manager.save_context(user_query, output)
+            self.memory.save_context(
+                {"input": user_query},
+                {"output": output}
+            )
+
             print("=" * 60)
             return output
         
@@ -633,23 +454,3 @@ Thought: {agent_scratchpad}""")
             logger.exception("详细错误信息:")
             print("=" * 60)
             return f"处理请求时出错: {str(e)}"
-
-    def get_memory_info(self) -> Dict:
-        """
-        获取当前记忆信息
-
-        Returns:
-            Dict: 记忆信息字典
-        """
-        history = self.memory_manager.memory.chat_memory.messages
-        return {
-            "message_count": len(history),
-            "human_count": sum(1 for m in history if isinstance(m, HumanMessage)),
-            "ai_count": sum(1 for m in history if isinstance(m, AIMessage))
-        }
-
-    def clear_memory(self):
-        """清空所有对话记忆"""
-        logger.info("正在清空对话记忆...")
-        self.memory_manager.clear_memory()
-        logger.info("对话记忆已清空")
