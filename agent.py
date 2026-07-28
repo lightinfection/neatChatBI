@@ -47,15 +47,13 @@ def setup_logger(log_file: str = "logs/agent.log") -> logging.Logger:
 logger = setup_logger()
 
 from tools import (
-    analyze_intent,
+    analyze_intent_by_vector,
     generate_sql,
     execute_sql,
     generate_echarts_config,
     web_search,
-    rag_retrieve,
     get_current_time,
 )
-from tools.intent_analyzer import set_web_search_enabled
 
 load_dotenv()
 
@@ -86,12 +84,11 @@ class ChatBIAgent:
             logger.info("正在初始化 LLM...")
             self.llm = self._get_llm()
             logger.info("LLM 初始化成功")
-            
-            # 设置联网搜索状态到 intent_analyzer
+
+            # 检查联网搜索可用性
             self.web_search_available = useWebSearch and self._check_network_connectivity()
-            set_web_search_enabled(self.web_search_available)
             logger.info(f"联网搜索可用性: {self.web_search_available}")
-            
+
             # 初始化记忆管理器
             logger.info("正在初始化记忆管理器...")
             self.memory = ConversationBufferMemory(
@@ -104,10 +101,7 @@ class ChatBIAgent:
             self.tools = self._create_tools()
             logger.info(f"工具列表创建成功，共 {len(self.tools)} 个工具")
 
-            logger.info("正在创建 Agent...")
-            self.agent = self._create_agent()
-            logger.info("Agent 创建成功")
-
+            # 注意：Agent 将在 run() 方法中根据意图分析结果动态创建
             logger.info("ChatBIAgent 初始化完成")
             logger.info("=" * 60)
         except Exception as e:
@@ -179,22 +173,6 @@ class ChatBIAgent:
         """创建工具列表"""
         logger.info("开始创建工具列表")
 
-        def intent_analyzer_wrapper(query: str) -> str:
-            """意图分析工具包装器"""
-            logger.info(f"[ACTION] 执行 intent_analyzer")
-            logger.debug(f"[ACTION INPUT] query: {query}")
-
-            result = analyze_intent.invoke({"user_query": query})
-
-            try:
-                result_dict = json.loads(result) if isinstance(result, str) else result
-                logger.info(f"[ACTION RESULT] intent_analyzer")
-                logger.info(f"  - 意图类型: {result_dict.get('intent_type', 'unknown')}")
-            except Exception:
-                logger.info(f"[ACTION RESULT] intent_analyzer: {result}")
-
-            return json.dumps(result, ensure_ascii=False, indent=2)
-        
         def sql_generator_wrapper(query: str) -> str:
             """SQL 生成工具包装器"""
             logger.info(f"[ACTION] 执行 sql_generator")
@@ -300,25 +278,7 @@ class ChatBIAgent:
 
             return json.dumps(result, ensure_ascii=False, indent=2)
         
-        def rag_retrieve_wrapper(query: str) -> str:
-            """RAG 检索工具包装器"""
-            result = rag_retrieve.invoke({
-                "query": query,
-                "top_k": 10  # 默认返回5个相似文档
-            })
-            return json.dumps(result, ensure_ascii=False, indent=2)
-
         tools = [
-            Tool(
-                name="intent_analyzer",
-                func=intent_analyzer_wrapper,
-                description="分析用户输入的自然语言意图，判断需要执行哪些操作（RAG知识库查询、数据库查询、数据可视化、联网搜索等）。输入：用户的自然语言查询。",
-            ),
-            Tool(
-                name="rag_retrieve",
-                func=rag_retrieve_wrapper,
-                description="当用户的问题需要参考知识库文档时使用此工具（比如产品文档、业务规则、历史问答等）。输入：用户的自然语言查询。",
-            ),
             Tool(
                 name="sql_generator",
                 func=sql_generator_wrapper,
@@ -355,22 +315,47 @@ class ChatBIAgent:
         logger.info(f"联网搜索可用，已添加 web_search 工具，最终工具数量: {len(tools)}")
         return tools
     
-    def _create_agent(self):
-        """创建 ReAct Agent"""
+    def _create_agent(self, intent_analysis: dict = None):
+        """创建 ReAct Agent
+
+        Args:
+            intent_analysis: 预先分析的用户意图，包含 intent_type、requires_sql、requires_visualization、requires_web_search 等信息
+        """
         logger.info("开始创建 ReAct Agent")
 
-        # try:
-        #     from langchain import hub
-        #     prompt = hub.pull("hwchase17/react")
-        #     logger.info("使用 LangChain Hub 的 vanilla react prompt")
-        # except Exception as e:
-        # logger.warning(f"无法从 Hub 获取 prompt，使用自定义 prompt: {str(e)}")
-        prompt = PromptTemplate.from_template("""你是一个智能数据分析助手，可以帮助用户查询数据库、生成可视化图表，以及回答一般性问题。
+        # 根据意图分析结果生成提示词
+        intent_type = intent_analysis.get("intent_type", "unknown") if intent_analysis else "unknown"
+        requires_sql = intent_analysis.get("requires_sql", False) if intent_analysis else True
+        requires_visualization = intent_analysis.get("requires_visualization", False) if intent_analysis else False
+        requires_web_search = intent_analysis.get("requires_web_search", False) if intent_analysis else False
+        intent_summary = intent_analysis.get("summary", "") if intent_analysis else ""
+
+        # 生成动态的工具使用建议
+        tool_guidance = []
+        if requires_sql:
+            tool_guidance.append("- 用户需要查询数据库，使用 sql_generator 生成 SQL，然后使用 sql_executor 执行")
+        if requires_visualization:
+            tool_guidance.append("- 用户需要数据可视化，在获取数据后使用 visualization 生成图表配置")
+        if requires_web_search:
+            tool_guidance.append("- 用户的问题与数据库无关，使用 web_search 进行联网搜索")
+        if not requires_sql and not requires_web_search:
+            tool_guidance.append("- 用户进行普通对话，直接给出回答")
+
+        tool_guidance_text = "\n".join(tool_guidance)
+
+        prompt = PromptTemplate.from_template(f"""你是一个智能数据分析助手，根据用户意图执行相应操作。
+
+用户意图分析结果：
+- 意图类型：{intent_type}
+- 需要查询数据库：{'是' if requires_sql else '否'}
+- 需要数据可视化：{'是' if requires_visualization else '否'}
+- 需要联网搜索：{'是' if requires_web_search else '否'}
+- 意图摘要：{intent_summary}
 
 你可以使用以下工具：
-{tools}
+{{tools}}
 
-工具名称列表：{tool_names}
+工具名称列表：{{tool_names}}
 
 使用工具时，请遵循以下格式：
 Thought: 我需要思考一下用户想要什么
@@ -383,22 +368,18 @@ Thought: 我现在知道答案了
 Final Answer: 你的回答
 
 重要提示：
-1. 首先使用 intent_analyzer 分析用户意图
+1. **已通过意图向量库分析用户意图，请按照上述意图分析结果选择工具**
 2. **调用工具时，Action Input 必须包含完整的输入内容（包含历史对话），而不是仅仅传递当前问题**
-3. 如果用户需要查询信息，优先使用 rag_retrieve 工具，调用 rag_retrieve 后，要基于返回的 documents 内容生成回答，尽量少添加任何未在文档中出现的信息
-4. 如果用户想要查询数据库：
-   - 使用 sql_generator 生成 SQL
-   - 使用 sql_executor 执行 SQL
-   - 如果用户要求可视化，使用 visualization 生成图表配置
-5. 如果用户的问题与数据库和知识库无关，先判断是否可以连接网络，如果可以，使用 web_search 进行联网搜索，如果不能，使用 general_chat 回答用户
-6. 考虑之前的对话历史来更好地理解当前问题
-7. 始终用中文回答用户
+3. 按照以下指导执行操作：
+{tool_guidance_text}
+4. 考虑之前的对话历史来更好地理解当前问题
+5. 始终用中文回答用户
 
 开始！
 
-Question: {input}
-History: {history}
-Thought: {agent_scratchpad}""")
+Question: {{input}}
+History: {{history}}
+Thought: {{agent_scratchpad}}""")
         logger.info("使用自定义 react prompt")
 
         try:
@@ -423,17 +404,39 @@ Thought: {agent_scratchpad}""")
     def run(self, user_query: str) -> str:
         """
         运行智能体处理用户查询
-        
+
         Args:
             user_query: 用户的自然语言查询
-            
+
         Returns:
             智能体的回答
         """
         logger.info("=" * 60)
         logger.info(f"开始处理用户查询:{user_query}")
-        
-        try: 
+
+        try:
+            # 第一步：使用意图向量库预先分析用户意图
+            logger.info(f"[PRE-ANALYSIS] 开始意图分析（基于 SentenceTransformer 向量相似度）")
+            intent_result = analyze_intent_by_vector.invoke({"query": user_query})
+            intent_analysis = json.loads(intent_result) if isinstance(intent_result, str) else intent_result
+
+            # 记录意图分析结果
+            intent_type = intent_analysis.get("intent_type", "unknown")
+            logger.info(f"[PRE-ANALYSIS] 意图分析完成")
+            logger.info(f"  - 意图类型: {intent_type}")
+            logger.info(f"  - 需要SQL查询: {intent_analysis.get('requires_sql', False)}")
+            logger.info(f"  - 需要可视化: {intent_analysis.get('requires_visualization', False)}")
+            logger.info(f"  - 需要联网搜索: {intent_analysis.get('requires_web_search', False)}")
+            logger.info(f"  - 置信度: {intent_analysis.get('confidence', 0):.4f}")
+            logger.info(f"  - 摘要: {intent_analysis.get('summary', '')}")
+
+            # 第二步：根据意图分析结果动态创建 Agent
+            logger.info("[PRE-ANALYSIS] 根据意图分析结果创建 Agent")
+            self.agent = self._create_agent(intent_analysis)
+            logger.info("[PRE-ANALYSIS] Agent 创建成功")
+
+            # 第三步：执行 Agent
+            logger.info("[AGENT] 开始执行 ReAct 循环")
             result = self.agent.invoke({"input": user_query})
             output = result.get("output", "抱歉，我无法处理您的请求。")
 
@@ -448,7 +451,7 @@ Thought: {agent_scratchpad}""")
 
             print("=" * 60)
             return output
-        
+
         except Exception as e:
             logger.error(f"处理请求时出错: {str(e)}")
             logger.exception("详细错误信息:")
